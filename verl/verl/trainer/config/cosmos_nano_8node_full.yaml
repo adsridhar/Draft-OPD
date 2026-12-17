@@ -1,0 +1,18 @@
+# Choose the update count for the supplied training manifest.
+defaults:
+  - cosmos_nano_8node_trial
+  - _self_
+
+cosmos:
+  prompt_batch_size: 64
+  training_rounds: ???
+  save_frequency: 200
+
+data:
+  # Visual expansion can exceed 9k tokens. Reserve at least one context slot;
+  # serving clamps each response to the remaining 16k context budget.
+  max_prompt_length: 16383
+
+trainer:
+  experiment_name: cosmos-nano-8node-full
+  total_epochs: 1

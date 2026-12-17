@@ -1,5 +1,11 @@
 # Draft-OPD: On-Policy Distillation for Speculative Draft Models
 
+This fork includes **Nano OPD training**, with multimodal speculative
+rollouts, frozen Super verification, Nano-only updates, and checkpoint export.
+See the [Cosmos setup and training recipe](verl/examples/cosmos_nano/README.md),
+including full-vocabulary distillation losses and a configurable Slurm launcher. The recipe requires a separate
+compatible D3D checkout and local model/data artifacts.
+
 <p align="center">
   <img src="fig/overview-draft-opd.jpg" alt="Draft-OPD overview" width="92%">
 </p>
@@ -44,7 +50,7 @@ This repository contains the public training and evaluation code for Draft-OPD. 
 
 ## Training Entry Point
 
-This repository provides a single public training entrypoint:
+The upstream DFlash training entrypoint is:
 
 ```bash
 verl/examples/on_policy_distillation_trainer/run_qwen_gsm8k_forward-ins.sh

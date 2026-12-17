@@ -22,6 +22,45 @@ update_customized_info_meta = _UTILS.update_customized_info_meta
 
 
 class TestDFlashCustomizedInfo(unittest.TestCase):
+    def test_mixed_requests_keep_metadata_aligned(self):
+        first, last = {"proposals": [11]}, {"proposals": [22]}
+        requests = [None, {"nano_blocks": [[], [first]]},
+                    {"dflash_reject_token_mask": [False, True]}, {},
+                    {"nano_blocks": [[], [last]]}, None]
+        batch = {}
+        for index, info in enumerate(requests):
+            _UTILS.append_customized_info_request(batch, info, index, 1)
+        self.assertEqual(batch["nano_blocks"], [None, [[first]], None, None, [[last]], None])
+        self.assertTrue(all(len(values) == len(requests) for values in batch.values()))
+        for streaming in (False, True):
+            for index in range(len(requests)):
+                meta = {}
+                state = SimpleNamespace(customized_info={})
+                update_customized_info_meta(
+                    meta_info=meta, state=state, recv_customized_info=batch,
+                    recv_index=index, use_stream_output=streaming,
+                )
+                expected = [first] if index == 1 else [last] if index == 4 else []
+                self.assertEqual(meta.get("nano_blocks", []), expected)
+
+    def test_metadata_first_appearing_late_pads_prior_requests(self):
+        batch = {}
+        _UTILS.append_customized_info_request(batch, None, 0, 0)
+        _UTILS.append_customized_info_request(batch, {}, 1, 0)
+        _UTILS.append_customized_info_request(batch, {"custom": [5, 6]}, 2, 1)
+        self.assertEqual(batch, {"custom": [None, None, [6]]})
+
+    def test_nano_full_block_survives_token_aligned_transport(self):
+        block = {"proposals": list(range(15)), "policy_version": 3}
+        state = SimpleNamespace(customized_info={})
+        meta = {}
+        update_customized_info_meta(
+            meta_info=meta, state=state,
+            recv_customized_info={"nano_blocks": [[[], [block], []]]},
+            recv_index=0, use_stream_output=False,
+        )
+        self.assertEqual(meta["nano_blocks"], [block])
+
     def test_dflash_mask_pads_prefill_token_before_verify_commit(self):
         req = SimpleNamespace(output_ids=[101], customized_info=None)
 

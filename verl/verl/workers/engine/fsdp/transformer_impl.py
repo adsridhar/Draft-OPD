@@ -218,12 +218,16 @@ class FSDPEngine(BaseEngine):
     def _is_composed_eagle3_student_enabled(self) -> bool:
         return bool(getattr(self.model_config.hf_config, "verl_composed_eagle3_student", False))
 
+    def _is_nano_student_enabled(self) -> bool:
+        return bool(getattr(self.model_config.hf_config, "verl_composed_nano_student", False))
+
     def _is_composed_opd_draft_student_enabled(self) -> bool:
         dflash_enabled = self._is_composed_dflash_student_enabled()
         eagle3_enabled = self._is_composed_eagle3_student_enabled()
-        if dflash_enabled and eagle3_enabled:
-            raise ValueError("Only one composed OPD draft student can be enabled: DFLASH or EAGLE3.")
-        return dflash_enabled or eagle3_enabled
+        nano_enabled = self._is_nano_student_enabled()
+        if sum((dflash_enabled, eagle3_enabled, nano_enabled)) > 1:
+            raise ValueError("Only one composed OPD draft student can be enabled.")
+        return dflash_enabled or eagle3_enabled or nano_enabled
 
     def _resolve_composed_dflash_paths(self) -> tuple[str, str]:
         main_model_path = getattr(self.model_config.hf_config, "verl_dflash_main_model_path", None)
@@ -262,14 +266,24 @@ class FSDPEngine(BaseEngine):
         torch_dtype = PrecisionType.to_dtype(torch_dtype)
 
         init_context = get_init_weight_context_manager(
-            use_meta_tensor=not self.model_config.hf_config.tie_word_embeddings, mesh=self.device_mesh
+            use_meta_tensor=not self.model_config.hf_config.tie_word_embeddings and not self._is_nano_student_enabled(),
+            mesh=self.device_mesh,
         )
 
         with init_context(), warnings.catch_warnings():
             warnings.simplefilter("ignore")
 
             if self.model_config.model_type == "language_model":
-                if self._is_composed_dflash_student_enabled():
+                if self._is_nano_student_enabled():
+                    from verl.experimental.d3d_opd.replay import build_nano_student
+
+                    self._is_composed_opd_draft_student_enabled()
+                    module = build_nano_student(
+                        config=self.model_config.hf_config,
+                        main_model_path=self.model_config.local_path,
+                        torch_dtype=torch_dtype,
+                    )
+                elif self._is_composed_dflash_student_enabled():
                     from verl.models.transformers.dflash_student import build_composed_dflash_student
 
                     main_model_path, draft_model_path = self._resolve_composed_dflash_paths()
@@ -333,13 +347,14 @@ class FSDPEngine(BaseEngine):
             )
 
             use_fused_kernels = self.model_config.use_fused_kernels
-            apply_monkey_patch(
-                model=module,
-                use_remove_padding=self.use_remove_padding,
-                ulysses_sp_size=self.ulysses_sequence_parallel_size,
-                use_fused_kernels=use_fused_kernels,
-                fused_kernels_backend=fused_kernels_backend,
-            )
+            if not self._is_nano_student_enabled():
+                apply_monkey_patch(
+                    model=module,
+                    use_remove_padding=self.use_remove_padding,
+                    ulysses_sp_size=self.ulysses_sequence_parallel_size,
+                    use_fused_kernels=use_fused_kernels,
+                    fused_kernels_backend=fused_kernels_backend,
+                )
 
             # some parameters may not in torch_dtype
             module.to(torch_dtype)
@@ -466,6 +481,12 @@ class FSDPEngine(BaseEngine):
                 "reshard_after_forward": self.engine_config.reshard_after_forward,
             }
             full_state = module.state_dict()
+            if self._is_nano_student_enabled() and module.vision is not None:
+                # Conditional vision forwards must not perform collectives: ranks
+                # may hold text, images or videos in the same optimizer batch.
+                encoders = (module.vision, module.main_model.model.visual)
+                fsdp_kwargs["ignored_params"] = {p for encoder in encoders for p in encoder.parameters()}
+                module._no_split_modules = [name for name in module._no_split_modules if "Vision" not in name]
             apply_fsdp2(module, fsdp_kwargs, self.engine_config)
             fsdp2_load_full_state_dict(module, full_state, fsdp_mesh, offload_policy)
         else:
@@ -979,6 +1000,27 @@ class EngineTrainModeCtx(BaseEngineCtx):
 
 @EngineRegistry.register(model_type="language_model", backend=["fsdp", "fsdp2"], device=["cuda", "npu"])
 class FSDPEngineWithLMHead(FSDPEngine):
+    def optimizer_step(self):
+        if not self._is_nano_student_enabled():
+            return super().optimizer_step()
+        from verl.experimental.d3d_opd.replay import synchronized_time
+
+        device = next(self.module.parameters()).device
+        started = synchronized_time(device)
+        result = super().optimizer_step()
+        self._nano_optimizer_seconds = synchronized_time(device) - started
+        return result
+
+    def train_batch(self, data, loss_function):
+        output = super().train_batch(data, loss_function)
+        if self._is_nano_student_enabled() and self.is_mp_src_rank_with_outputs():
+            from verl.utils.metric import AggregationType, Metric
+
+            output["metrics"]["nano/optimizer_max_s"] = Metric(
+                value=self._nano_optimizer_seconds, aggregation=AggregationType.MAX
+            )
+        return output
+
     def _is_composed_opd_draft_module(self) -> bool:
         module = getattr(self, "module", None)
         while module is not None and hasattr(module, "module"):
@@ -1166,6 +1208,26 @@ class FSDPEngineWithLMHead(FSDPEngine):
         return total
 
     def _compute_extra_global_batch_info(self, data: TensorDict) -> dict[str, float]:
+        if self._is_nano_student_enabled():
+            from verl.experimental.d3d_opd.loss import KLSettings, global_denominators, stream_weights
+            from verl.experimental.d3d_opd.trace import ProposalBlock, select_blocks
+
+            accepted_counts = []
+            settings = KLSettings.from_model_config(self.model_config.hf_config)
+            for sample_blocks in tu.get(data, "nano_blocks", []):
+                for value in select_blocks(
+                    sample_blocks,
+                    limit=self.model_config.hf_config.verl_nano_blocks_per_prompt,
+                    seed=self.model_config.hf_config.verl_nano_block_seed,
+                ):
+                    block = ProposalBlock.from_dict(value)
+                    accepted_counts.append(block.accepted_count)
+            weights = stream_weights(torch.tensor(accepted_counts, dtype=torch.long), settings=settings)
+            totals = torch.stack([value.sum() for value in weights]).to(get_device_id())
+            totals = global_denominators(totals, group=self.get_data_parallel_group())
+            if not bool((totals > 0).any()):
+                raise ValueError("The complete rollout batch contains no Nano proposal blocks to train on")
+            return {"nano_accepted_count": float(totals[0]), "nano_rejected_count": float(totals[1])}
         if not self._is_composed_dflash_module():
             return {}
         if bool(tu.get_non_tensor_data(data=data, key="opd_use_tv_loss", default=False)):
@@ -1705,6 +1767,31 @@ class FSDPEngineWithLMHead(FSDPEngine):
         return model_inputs, {"dflash_opd": True}
 
     def prepare_model_inputs(self, micro_batch: TensorDict):
+        if self._is_nano_student_enabled():
+            ids = micro_batch["input_ids"]
+            if ids.is_nested:
+                sequences = [row.tolist() for row in ids.unbind()]
+            else:
+                sequences = [
+                    row[mask.bool()].tolist()
+                    for row, mask in zip(ids, micro_batch["attention_mask"], strict=True)
+                ]
+            blocks = tu.get(micro_batch, "nano_blocks")
+            if blocks is None:
+                raise ValueError("Nano training requires full proposal block traces")
+            prompts = micro_batch["prompts"]
+            if prompts.is_nested:
+                prompt_lengths = prompts.offsets().diff().tolist()
+            else:
+                prompt_lengths = micro_batch["attention_mask"][:, : prompts.shape[1]].sum(-1).tolist()
+            return {
+                "sequences": sequences,
+                "blocks": blocks,
+                "prompt_lengths": prompt_lengths,
+                "policy_version": tu.get(micro_batch, "nano_policy_version"),
+                "gradient_checkpointing": self.model_config.enable_gradient_checkpointing,
+                "media_inputs": tu.get(micro_batch, "multi_modal_inputs"),
+            }, {"nano_opd": True}
         if self._is_composed_dflash_module():
             return self._prepare_composed_dflash_inputs(micro_batch=micro_batch)
 
@@ -1848,6 +1935,8 @@ class FSDPEngineWithLMHead(FSDPEngine):
         return model_inputs, output_args
 
     def prepare_model_outputs(self, output, output_args, micro_batch: TensorDict, logits_processor_func):
+        if output_args.get("nano_opd", False):
+            return output
         if output_args.get("dflash_opd", False):
             tv_block_losses = (
                 output.get("dflash_tv_block_losses")
@@ -2180,6 +2269,8 @@ class FSDPEngineWithLMHead(FSDPEngine):
                     metrics[key] = value.detach().float().item()
 
             def keep_postprocess_model_output(key: str, value: object) -> bool:
+                if key.startswith("nano_"):
+                    return False
                 if key.startswith("opd_tv_"):
                     return False
                 if not isinstance(value, torch.Tensor):

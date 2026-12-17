@@ -267,6 +267,7 @@ class AgentLoopOutput(BaseModel):
         dflash_rejected_draft_fields = {
             key: output["extra_fields"].pop(key, None)
             for key in (
+                "nano_blocks",
                 "dflash_rejected_draft_anchor_indices",
                 "dflash_rejected_draft_offsets",
                 "dflash_rejected_draft_token_ids",
@@ -1567,6 +1568,11 @@ class AgentLoopManager:
 
     def _performance_metrics(self, metrics: list[list[dict[str, str]]], output: DataProto) -> dict[str, float]:
         timing = {}
+        if "nano_blocks" in output.non_tensor_batch:
+            from verl.experimental.d3d_opd.trace import rollout_metrics
+
+            timing.update(rollout_metrics([block for blocks in output.non_tensor_batch["nano_blocks"]
+                                          for block in blocks]))
         t_generate_sequences = np.array([metric["generate_sequences"] for chunk in metrics for metric in chunk])
         t_tool_calls = np.array([metric["tool_calls"] for chunk in metrics for metric in chunk])
         t_compute_score = np.array([metric["compute_score"] for chunk in metrics for metric in chunk])

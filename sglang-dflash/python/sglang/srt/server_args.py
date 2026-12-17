@@ -2682,6 +2682,24 @@ class ServerArgs:
         if self.speculative_algorithm == "NEXTN":
             self.speculative_algorithm = "EAGLE"
 
+        if self.speculative_algorithm == "NANO":
+            if self.tp_size != 1 or self.pp_size != 1 or self.enable_dp_attention:
+                raise ValueError("The Nano pilot requires one complete target/draft pair per GPU (TP=PP=1).")
+            if not self.speculative_draft_model_path:
+                raise ValueError("NANO requires --speculative-draft-model-path")
+            if self.speculative_num_draft_tokens not in (None, 16):
+                raise ValueError("NANO requires B16: one anchor and 15 proposals")
+            self.speculative_num_draft_tokens = 16
+            self.speculative_num_steps = 1
+            self.speculative_eagle_topk = 1
+            self.disable_overlap_schedule = True
+            self.disable_cuda_graph = True
+            self.disable_piecewise_cuda_graph = True
+            self.skip_server_warmup = True
+            self.enable_mixed_chunk = False
+            if self.max_running_requests is None:
+                self.max_running_requests = 1
+
         if self.speculative_algorithm == "DFLASH":
             if self.enable_dp_attention:
                 raise ValueError(
@@ -4462,7 +4480,7 @@ class ServerArgs:
         parser.add_argument(
             "--speculative-algorithm",
             type=str,
-            choices=["DFLASH", "EAGLE", "EAGLE3", "NEXTN", "STANDALONE", "NGRAM"],
+            choices=["DFLASH", "NANO", "EAGLE", "EAGLE3", "NEXTN", "STANDALONE", "NGRAM"],
             help="Speculative algorithm.",
         )
         parser.add_argument(

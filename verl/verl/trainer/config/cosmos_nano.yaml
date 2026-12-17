@@ -1,0 +1,156 @@
+# Synchronous, colocated Nano pilot. Required values have no upstream fallback.
+defaults:
+  - ppo_trainer
+  - _self_
+
+cosmos:
+  max_draft_rounds: 128
+  multimodal: false
+  assume_validated_data: false
+  nano_checkpoint: ???
+  target_checkpoint: ???
+  split_directory: ???
+  seed: ???
+  learning_rate: ???
+  schedule: ???
+  warmup_steps: ???
+  accepted_weight: ???
+  rejected_weight: ???
+  rejected_decay: ???
+  loss_mode: accepted_rejected
+  hard_ce_weight: 0.8
+  reverse_clip: 0.01
+  post_rejection_weight: 1.0
+  blocks_per_prompt: ???
+  prompt_batch_size: ???
+  training_rounds: ???
+  nodes: ???
+  run_directory: ???
+  save_frequency: ???
+  evaluation_frequency: ???
+  rollout_memory_fraction: ???
+
+data:
+  train_files: ["${cosmos.split_directory}/train.jsonl"]
+  val_files: ["${cosmos.split_directory}/evaluation.jsonl"]
+  prompt_key: messages
+  train_batch_size: ${cosmos.prompt_batch_size}
+  max_prompt_length: 9216
+  max_response_length: 8192
+  filter_overlong_prompts: false
+  truncation: error
+  validation_shuffle: false
+  seed: ${cosmos.seed}
+  apply_chat_template_kwargs:
+    enable_thinking: true
+
+actor_rollout_ref:
+  model:
+    path: ${cosmos.target_checkpoint}
+    trust_remote_code: true
+    use_remove_padding: false
+    use_fused_kernels: false
+    override_config:
+      verl_composed_nano_student: true
+      verl_nano_multimodal: ${cosmos.multimodal}
+      verl_nano_draft_model_path: ${cosmos.nano_checkpoint}
+      verl_nano_accepted_weight: ${cosmos.accepted_weight}
+      verl_nano_rejected_weight: ${cosmos.rejected_weight}
+      verl_nano_rejected_decay: ${cosmos.rejected_decay}
+      verl_nano_loss_mode: ${cosmos.loss_mode}
+      verl_nano_hard_ce_weight: ${cosmos.hard_ce_weight}
+      verl_nano_reverse_clip: ${cosmos.reverse_clip}
+      verl_nano_post_rejection_weight: ${cosmos.post_rejection_weight}
+      verl_nano_blocks_per_prompt: ${cosmos.blocks_per_prompt}
+      verl_nano_block_seed: ${cosmos.seed}
+      verl_nano_max_draft_rounds: ${cosmos.max_draft_rounds}
+  actor:
+    strategy: fsdp2
+    ppo_epochs: 1
+    ppo_mini_batch_size: ${cosmos.prompt_batch_size}
+    ppo_micro_batch_size_per_gpu: 1
+    use_dynamic_bsz: false
+    calculate_entropy: false
+    entropy_coeff: 0.0
+    use_kl_loss: false
+    optim:
+      lr: ${cosmos.learning_rate}
+      lr_scheduler_type: ${cosmos.schedule}
+      lr_warmup_steps: ${cosmos.warmup_steps}
+    fsdp_config:
+      ulysses_sequence_parallel_size: 1
+  rollout:
+    name: sglang
+    mode: async
+    n: 1
+    temperature: 0.0
+    do_sample: false
+    tensor_model_parallel_size: 1
+    data_parallel_size: 1
+    pipeline_model_parallel_size: 1
+    load_format: auto
+    enforce_eager: true
+    max_model_len: 16384
+    max_num_batched_tokens: 16384
+    max_num_seqs: 1
+    gpu_memory_utilization: ${cosmos.rollout_memory_fraction}
+    calculate_log_probs: false
+    log_prob_micro_batch_size_per_gpu: 1
+    checkpoint_engine:
+      backend: naive
+      update_weights_bucket_megabytes: 256
+    engine_kwargs:
+      sglang:
+        attention_backend: flashinfer
+        mm_attention_backend: sdpa
+        speculative_algorithm: NANO
+        speculative_draft_model_path: ${cosmos.nano_checkpoint}
+        speculative_num_draft_tokens: 16
+        skip_server_warmup: true
+        disable_radix_cache: true
+    val_kwargs:
+      temperature: 0.0
+      do_sample: false
+
+distillation:
+  enabled: true
+  teacher_logprob_source: composed_main
+  nnodes: 0
+  teacher_models: {}
+  distillation_loss:
+    use_nano_kl: true
+    use_task_rewards: false
+    use_policy_gradient: false
+    topk: null
+    loss_max_clamp: null
+    log_prob_min_clamp: null
+
+algorithm:
+  adv_estimator: grpo
+  use_kl_in_reward: false
+
+critic:
+  enable: false
+
+reward:
+  reward_model:
+    enable: false
+    rollout:
+      name: sglang
+
+trainer:
+  project_name: cosmos-nano-opd
+  experiment_name: pilot
+  logger: [console]
+  nnodes: ${cosmos.nodes}
+  n_gpus_per_node: 4
+  total_training_steps: ${cosmos.training_rounds}
+  update_accumulation_steps: 1
+  max_actor_ckpt_to_keep: 5
+  save_freq: ${cosmos.save_frequency}
+  test_freq: ${cosmos.evaluation_frequency}
+  val_before_train: true
+  rollout_speed_test_only: true
+  default_local_dir: ${cosmos.run_directory}
+  rollout_data_dir: ${cosmos.run_directory}/rollouts
+  validation_data_dir: ${cosmos.run_directory}/evaluation

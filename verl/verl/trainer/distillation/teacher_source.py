@@ -70,6 +70,10 @@ def _configured_teacher_paths(config: Any) -> list[str]:
 
 
 def _validate_composed_main_source(config: Any) -> None:
+    if bool(_select(config, "actor_rollout_ref.model.override_config.verl_composed_nano_student", False)):
+        if not bool(_select(config, "distillation.distillation_loss.use_nano_kl", False)):
+            raise ValueError("Nano composed teacher requires exact full-vocabulary Nano KL")
+        return
     if not bool(_select(config, "actor_rollout_ref.model.override_config.verl_composed_dflash_student", False)):
         raise ValueError(
             "distillation.teacher_logprob_source=composed_main requires "

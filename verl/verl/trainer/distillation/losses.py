@@ -356,6 +356,35 @@ def distillation_ppo_loss(
 
     # Called as final policy loss
     distillation_loss_config = distillation_config.distillation_loss
+    if distillation_loss_config.use_nano_kl:
+        from verl.experimental.d3d_opd.loss import KLSettings, normalized_kl
+
+        settings = KLSettings(**tu.get(data, "nano_kl_settings"))
+        counts = model_output["nano_kl_numerators"].new_tensor(
+            [
+                tu.get(data, "nano_accepted_count"),
+                tu.get(data, "nano_rejected_count"),
+            ]
+        )
+        loss = normalized_kl(
+            model_output["nano_kl_numerators"], counts, settings=settings,
+            world_size=tu.get_non_tensor_data(data=data, key="dp_size", default=1),
+        )
+        loss_name = "nano_loss" if settings.mode == "hard_ce_rkl" else "nano_kl"
+        metrics = {f"distillation/{loss_name}": Metric(value=loss.detach(), aggregation=AggregationType.SUM)}
+        if settings.mode == "hard_ce_rkl":
+            world_size = tu.get_non_tensor_data(data=data, key="dp_size", default=1)
+            for index, name in enumerate(("nano_hard_ce", "nano_clipped_reverse_kl")):
+                mean = model_output["nano_kl_numerators"][index] / counts[index].clamp_min(1e-12)
+                metrics[f"distillation/{name}"] = Metric(
+                    value=mean.detach() * world_size, aggregation=AggregationType.SUM
+                )
+        for key in ("nano_teacher_device_seconds", "nano_draft_device_seconds"):
+            # Metric.aggregate_dp averages ranks; compensate to report total
+            # device-seconds across ranks, then sum accumulated microbatches.
+            seconds = model_output[key].detach() * tu.get(data, "dp_size", 1)
+            metrics[f"distillation/{key}"] = Metric(value=seconds, aggregation=AggregationType.SUM)
+        return loss, metrics
     config.global_batch_info["dp_size"] = tu.get_non_tensor_data(data=data, key="dp_size", default=1)
     config.global_batch_info["batch_num_tokens"] = tu.get_non_tensor_data(
         data=data, key="batch_num_tokens", default=None

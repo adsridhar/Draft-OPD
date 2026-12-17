@@ -1,0 +1,41 @@
+# Proposed initial trial. Select data/run directories explicitly before launch.
+defaults:
+  - cosmos_nano
+  - _self_
+
+cosmos:
+  multimodal: true
+  assume_validated_data: true
+  nodes: 8
+  seed: 42
+  learning_rate: 1.0e-6
+  schedule: constant
+  warmup_steps: 10
+  accepted_weight: 1.0
+  rejected_weight: 1.0
+  rejected_decay: 0.9
+  blocks_per_prompt: 128
+  prompt_batch_size: 128
+  training_rounds: 100
+  save_frequency: 25
+  evaluation_frequency: 10
+  rollout_memory_fraction: 0.4
+
+data:
+  max_response_length: 4096
+  custom_cls:
+    path: ${oc.env:DRAFT_OPD_ROOT}/verl/verl/experimental/d3d_opd/dataset.py
+    name: CosmosDataset
+  image_max_pixels: 262144
+  video_max_pixels: 2097152
+  video_total_pixels: 8388608
+  video_max_frames: 32
+
+actor_rollout_ref:
+  rollout:
+    max_num_seqs: 4
+    agent:
+      num_workers: 32
+
+trainer:
+  experiment_name: cosmos-nano-8node-trial

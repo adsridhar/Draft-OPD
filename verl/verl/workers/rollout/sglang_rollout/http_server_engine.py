@@ -389,6 +389,8 @@ class HttpServerAdapter(EngineBase):
             payload["disable_draft_model"] = disable_draft_model
         if draft_model_only is not None:
             payload["draft_model_only"] = draft_model_only
+        if getattr(req, "weight_version", None) is not None:
+            payload["weight_version"] = req.weight_version
 
         return self._make_request("update_weights_from_tensor", payload)
 
@@ -788,6 +790,8 @@ class AsyncHttpServerAdapter(HttpServerAdapter):
             payload["disable_draft_model"] = disable_draft_model
         if draft_model_only is not None:
             payload["draft_model_only"] = draft_model_only
+        if getattr(req, "weight_version", None) is not None:
+            payload["weight_version"] = req.weight_version
 
         return await self._make_async_request("update_weights_from_tensor", payload)
 

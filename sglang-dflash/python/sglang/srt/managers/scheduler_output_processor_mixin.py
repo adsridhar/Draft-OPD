@@ -15,6 +15,7 @@ from sglang.srt.managers.io_struct import (
     BatchTokenIDOutput,
 )
 from sglang.srt.managers.customized_info_utils import (
+    append_customized_info_request,
     append_dflash_reject_token_mask,
     append_dflash_rejected_draft_metadata,
 )
@@ -1092,11 +1093,9 @@ class SchedulerOutputProcessorMixin:
                         routed_experts = []
                     routed_experts.append(req.routed_experts)
 
-                if req.customized_info is not None:
-                    for k, v in req.customized_info.items():
-                        if k not in customized_info:
-                            customized_info[k] = []
-                        customized_info[k].append(v[send_token_offset:])
+                append_customized_info_request(
+                    customized_info, req.customized_info, len(rids) - 1, send_token_offset
+                )
 
             if (
                 req.finished()

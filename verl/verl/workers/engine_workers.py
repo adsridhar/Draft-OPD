@@ -675,9 +675,10 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
         raw_hf_config = getattr(self.actor.engine.model_config, "hf_config", None)
         dflash_enabled = bool(getattr(raw_hf_config, "verl_composed_dflash_student", False))
         eagle3_enabled = bool(getattr(raw_hf_config, "verl_composed_eagle3_student", False))
-        if dflash_enabled and eagle3_enabled:
-            raise ValueError("Only one composed OPD draft student can be enabled: DFLASH or EAGLE3.")
-        dflash_draft_only = dflash_enabled or eagle3_enabled
+        nano_enabled = bool(getattr(raw_hf_config, "verl_composed_nano_student", False))
+        if sum((dflash_enabled, eagle3_enabled, nano_enabled)) > 1:
+            raise ValueError("Only one composed OPD draft student can be enabled.")
+        dflash_draft_only = dflash_enabled or eagle3_enabled or nano_enabled
 
         # 0. send_weights only for async training with disaggregated trainer and rollout
         if self.config.rollout.checkpoint_engine.backend != "naive":

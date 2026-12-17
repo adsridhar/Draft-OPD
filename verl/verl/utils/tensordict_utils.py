@@ -159,6 +159,16 @@ def get_non_tensor_data(data: TensorDict, key: str, default):
     return unwrap_non_tensor_data(output)
 
 
+def _nested_like(tensors, reference):
+    # Inferring the ragged axis from equal-shaped mRoPE rows chooses the channel
+    # axis instead of sequence length. Preserve the source layout explicitly.
+    dim = reference._ragged_idx
+    offsets = torch.tensor([0] + [t.shape[dim - 1] for t in tensors], device=tensors[0].device).cumsum(0)
+    return torch.nested.nested_tensor_from_jagged(
+        torch.cat(tensors, dim=dim - 1), offsets=offsets, jagged_dim=dim
+    )
+
+
 def concat_nested_tensors(tensors: list[torch.Tensor]) -> torch.Tensor:
     """Concatenate multiple nested tensors along the batch dimension.
 
@@ -191,7 +201,7 @@ def concat_nested_tensors(tensors: list[torch.Tensor]) -> torch.Tensor:
         unbind_tensor = tensor.unbind(0)
         unbind_tensors.extend(list(unbind_tensor))
 
-    tensor = torch.nested.as_nested_tensor(unbind_tensors, layout=torch.jagged)
+    tensor = _nested_like(unbind_tensors, tensors[0])
     return tensor
 
 
@@ -337,13 +347,11 @@ def chunk_tensordict(td: TensorDict, chunks: int) -> list[TensorDict]:
             for i, chunk_td in enumerate(tds):
                 chunk_lengths = lengths[i * chunk_size : (i + 1) * chunk_size]
                 chunk_tensors = [padded_chunks[i][j, :seq_len] for j, seq_len in enumerate(chunk_lengths)]
-                chunk_td[key] = torch.nested.as_nested_tensor(chunk_tensors, layout=torch.jagged)
+                chunk_td[key] = _nested_like(chunk_tensors, nt)
             continue
 
         for i, chunk_td in enumerate(tds):
-            chunk_td[key] = torch.nested.as_nested_tensor(
-                tensors[i * chunk_size : (i + 1) * chunk_size], layout=torch.jagged
-            )
+            chunk_td[key] = _nested_like(tensors[i * chunk_size : (i + 1) * chunk_size], nt)
 
     return tds
 
@@ -467,9 +475,7 @@ def index_select_tensor_dict(batch: TensorDict, indices: torch.Tensor | list[int
                 data_dict[key] = tensor[indices]
             elif isinstance(tensor, torch.Tensor) and tensor.is_nested:
                 tensor_lst = tensor.unbind()  # for performance
-                data_dict[key] = torch.nested.as_nested_tensor(
-                    [tensor_lst[idx] for idx in indices], layout=torch.jagged
-                )
+                data_dict[key] = _nested_like([tensor_lst[idx] for idx in indices], tensor)
             else:
                 # This handles NonTensorStack (indexable by batch dim) and NonTensorData (scalar metadata).
                 if tensor.shape:

@@ -21,6 +21,7 @@ This trainer supports model-agonistic model initialization with huggingface
 import json
 import math
 import os
+import time
 import uuid
 from collections import defaultdict
 from copy import deepcopy
@@ -736,11 +737,16 @@ class RayPPOTrainer:
             raise RuntimeError("rollout_speed_test_dataloaders is not initialized.")
 
         metric_dict: dict[str, float] = {}
+        is_nano = self.config.actor_rollout_ref.model.override_config.get("verl_composed_nano_student", False)
+        if is_nano:
+            from verl.experimental.d3d_opd.trace import RolloutTotals
+
         for benchmark_name, _, _, dataloader in self.rollout_speed_test_dataloaders:
             if clear_kv_cache_per_benchmark:
                 self.async_rollout_manager.clear_kv_cache()
 
             accept_length_fields: dict[str, list[np.ndarray]] = defaultdict(list)
+            nano_totals = RolloutTotals() if is_nano else None
             remaining_samples = max_samples_per_benchmark
 
             for test_data in dataloader:
@@ -771,6 +777,7 @@ class RayPPOTrainer:
                 }
 
                 test_outputs = []
+                rollout_started = time.perf_counter()
                 if force_one_sample_per_server:
                     if worker_count is None:
                         raise ValueError("worker_count is required when force_one_sample_per_server=True.")
@@ -796,6 +803,14 @@ class RayPPOTrainer:
                     test_output_gen_batch_padded.meta_info.pop("timing", None)
                     test_outputs.append(unpad_dataproto(test_output_gen_batch_padded, pad_size=pad_size))
 
+                if nano_totals is not None:
+                    nano_totals.add_wave(
+                        (block for output in test_outputs
+                         for blocks in output.non_tensor_batch["nano_blocks"] for block in blocks),
+                        completion_tokens=sum(int(output.batch["response_mask"].sum()) for output in test_outputs),
+                        elapsed_seconds=time.perf_counter() - rollout_started,
+                    )
+
                 for test_output in test_outputs:
                     for key in (
                         "sglang_completion_tokens",
@@ -816,7 +831,10 @@ class RayPPOTrainer:
                 meta_info={},
             )
             accept_length = compute_sglang_spec_accept_length(merged_output)
-            if accept_length is not None:
+            if nano_totals is not None:
+                for key, value in nano_totals.metrics().items():
+                    metric_dict[f"test_rollout/{benchmark_name}/{key}"] = value
+            elif accept_length is not None:
                 metric_dict[f"test_rollout/{benchmark_name}/sglang_spec_accept_length"] = accept_length
 
         return metric_dict
@@ -1420,6 +1438,17 @@ class RayPPOTrainer:
 
     def _update_actor(self, batch: DataProto, effective_mini_batch_size: Optional[int] = None) -> DataProto:
         rollout_config = self.config.actor_rollout_ref.rollout
+        if self.config.actor_rollout_ref.model.override_config.get("verl_composed_nano_student", False):
+            from verl.experimental.d3d_opd.trace import validate_sequence_trace
+
+            prompt_width = batch.batch["prompts"].shape[1]
+            for index, blocks in enumerate(batch.non_tensor_batch["nano_blocks"]):
+                mask = batch.batch["attention_mask"][index].bool()
+                sequence = batch.batch["input_ids"][index, mask].tolist()
+                validate_sequence_trace(
+                    sequence, blocks, prompt_length=int(mask[:prompt_width].sum()),
+                    policy_version=self.global_steps - 1,
+                )
         batch.meta_info["multi_turn"] = rollout_config.multi_turn.enable
         # TODO: Make "temperature" single source of truth from generation.
         batch.meta_info["temperature"] = rollout_config.temperature
@@ -1430,6 +1459,17 @@ class RayPPOTrainer:
         calculate_entropy = self.config.actor_rollout_ref.actor.calculate_entropy or (
             self.config.actor_rollout_ref.actor.entropy_coeff != 0.0
         )
+        if self.config.actor_rollout_ref.model.override_config.get("verl_composed_nano_student", False):
+            from dataclasses import asdict
+
+            from verl.experimental.d3d_opd.loss import KLSettings
+
+            nano_config = self.config.actor_rollout_ref.model.override_config
+            tu.assign_non_tensor(
+                batch_td,
+                nano_policy_version=self.global_steps - 1,
+                nano_kl_settings=asdict(KLSettings.from_model_config(nano_config)),
+            )
         distillation_use_topk = (
             self.distillation_config.distillation_loss.loss_settings.use_topk
             and not bool(getattr(self.distillation_config.distillation_loss, "use_tv_loss", False))
@@ -1633,7 +1673,7 @@ class RayPPOTrainer:
     def _filter_accept_metrics(metrics: dict[str, Any]) -> dict[str, float]:
         accept_metrics = {}
         for key, value in metrics.items():
-            if "accept" not in key:
+            if "accept" not in key and not key.endswith("/nano/actual_rollout_al"):
                 continue
             try:
                 accept_metrics[key] = float(value)

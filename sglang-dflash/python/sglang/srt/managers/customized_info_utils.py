@@ -13,6 +13,7 @@ DFLASH_REJECTED_DRAFT_META_KEYS = frozenset(
         "dflash_replay_block_anchor_indices",
         "dflash_replay_block_accepted_lengths",
         "dflash_replay_block_drafted_lengths",
+        "nano_blocks",
     }
 )
 
@@ -86,6 +87,21 @@ def update_customized_info_meta(
     if not use_stream_output and emit_accumulated and state.customized_info:
         for key, values in state.customized_info.items():
             meta_info[key] = values
+
+
+def append_customized_info_request(
+    batch_info: Dict[str, List[Any]],
+    request_info: Optional[Dict[str, List[Any]]],
+    request_index: int,
+    token_offset: int,
+) -> None:
+    """Keep every metadata key aligned with output request IDs, including absent keys."""
+    for values in batch_info.values():
+        values.append(None)
+    for key, values in (request_info or {}).items():
+        if key not in batch_info:
+            batch_info[key] = [None] * (request_index + 1)
+        batch_info[key][request_index] = values[token_offset:]
 
 
 def append_dflash_reject_token_mask(

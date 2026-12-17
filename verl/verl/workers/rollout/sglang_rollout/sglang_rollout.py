@@ -59,6 +59,7 @@ async def _update_weights_with_optional_draft_flag(
     load_format: Optional[str] = None,
     disable_draft_model: Optional[bool] = None,
     draft_model_only: Optional[bool] = None,
+    weight_version: Optional[str] = None,
 ):
     """SGLang weight update that can optionally target draft/target worker."""
     infer_tp_size = device_mesh[device_mesh_key].mesh.size()[0]
@@ -106,6 +107,8 @@ async def _update_weights_with_optional_draft_flag(
             ],
             "load_format": load_format,
         }
+        if weight_version is not None:
+            request_kwargs["weight_version"] = weight_version
         if (
             disable_draft_model is not None
             and "disable_draft_model" in getattr(UpdateWeightsFromTensorReqInput, "__dataclass_fields__", {})
@@ -126,7 +129,10 @@ async def _update_weights_with_optional_draft_flag(
             request_kwargs["draft_model_only"] = draft_model_only
 
         update_weights_request = UpdateWeightsFromTensorReqInput(**request_kwargs)
-        return await engine.update_weights_from_tensor(update_weights_request)
+        result = await engine.update_weights_from_tensor(update_weights_request)
+        if result.get("success") is False:
+            raise RuntimeError(f"SGLang rejected weight update: {result}")
+        return result
 
 
 # patch to avoid issue https://github.com/sgl-project/sglang/issues/6723
@@ -402,6 +408,19 @@ class ServerAdapter(BaseRollout):
                     "dflash_draft_only sync found no draft_model tensors. "
                     "Check actor weight names and composed student configuration."
                 )
+
+        if dflash_draft_only and getattr(self.model_config.hf_config, "verl_composed_nano_student", False):
+            if global_steps is None:
+                raise ValueError("Nano synchronization requires a policy version")
+            await _update_weights_with_optional_draft_flag(
+                engine=self._engine,
+                params_batch=[],
+                device_mesh_key="infer_tp",
+                device_mesh=self.device_mesh,
+                disable_draft_model=False,
+                draft_model_only=True,
+                weight_version=str(global_steps),
+            )
 
         if self.device_mesh["infer_tp"].get_local_rank() == 0:
             await self._engine.flush_cache()

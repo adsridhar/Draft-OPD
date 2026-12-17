@@ -172,6 +172,7 @@ class DFlashVerifyInput(SpecInput):
 
     # Shape info for padding (e.g., DP attention / CUDA graph).
     num_tokens_per_batch: int = -1
+    requires_target_hidden: bool = True
 
     def __post_init__(self):
         super().__init__(spec_input_type=SpecInputType.DFLASH_VERIFY)
@@ -424,7 +425,7 @@ class DFlashVerifyInput(SpecInput):
 
             commit_lens_cpu.append(appended)
             new_verified_list.append(new_verified_token)
-            accept_length_per_req_cpu.append(max(0, appended - 1))
+            accept_length_per_req_cpu.append(self._accepted_draft_count(acc_len, appended))
             req.spec_verify_ct += 1
             req.spec_accepted_tokens += accept_length_per_req_cpu[-1]
             req.update_spec_acceptance_histogram(accept_length_per_req_cpu[-1])
@@ -531,6 +532,8 @@ class DFlashVerifyInput(SpecInput):
 
         # Build next-step context features from the committed verify-input tokens.
         hidden = logits_output.hidden_states
+        if not self.requires_target_hidden:
+            return new_verified_id, commit_lens, None, accept_length_per_req_cpu
         if hidden is None:
             raise RuntimeError(
                 "DFLASH verify requires target hidden states, but got None."
@@ -551,3 +554,7 @@ class DFlashVerifyInput(SpecInput):
             next_target_hidden,
             accept_length_per_req_cpu,
         )
+
+    @staticmethod
+    def _accepted_draft_count(accepted: int, committed: int) -> int:
+        return max(0, committed - 1)

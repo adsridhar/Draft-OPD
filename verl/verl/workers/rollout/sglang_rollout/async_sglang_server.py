@@ -123,6 +123,7 @@ def _is_composed_dflash_student(model_config: HFModelConfig) -> bool:
     return bool(
         getattr(model_config.hf_config, "verl_composed_dflash_student", False)
         or getattr(model_config.hf_config, "verl_composed_eagle3_student", False)
+        or getattr(model_config.hf_config, "verl_composed_nano_student", False)
     )
 
 
@@ -499,6 +500,15 @@ class SGLangHttpServer:
             f"max_new_tokens {max_new_tokens} exceeds available context space {max_possible_tokens}"
         )
         sampling_params["max_new_tokens"] = max_new_tokens
+        if getattr(self.model_config.hf_config, "verl_composed_nano_student", False):
+            import hashlib
+            import json
+
+            sampling_params.setdefault("custom_params", {}).update(
+                nano_policy_version=self.global_steps,
+                nano_prompt_hash=hashlib.sha256(json.dumps(prompt_ids).encode()).hexdigest(),
+                nano_max_rounds=self.model_config.hf_config.verl_nano_max_draft_rounds,
+            )
         return_logprob = sampling_params.pop("logprobs", False)
 
         # vLLM-style "prompt_logprobs=K" from the distillation teacher: request
@@ -508,14 +518,18 @@ class SGLangHttpServer:
         if prompt_logprobs is not None:
             return_logprob = True
 
+        if getattr(self.model_config.hf_config, "verl_composed_nano_student", False) and (image_data or video_data):
+            from verl.experimental.d3d_opd.media import processed_media_inputs
+
+            processor = self.tokenizer_manager.mm_processor._processor
+            image_data, video_data = processed_media_inputs(processor, image_data, video_data)
         request = {
             "rid": request_id,
             "input_ids": prompt_ids,
             "sampling_params": sampling_params,
             "return_logprob": return_logprob,
             "image_data": image_data,
-            # TODO: support video input for sglang
-            # video_data=video_data,
+            "video_data": video_data,
         }
 
         if prompt_logprobs is not None:
@@ -618,6 +632,7 @@ class SGLangHttpServer:
                 except Exception:
                     logger.exception("Failed to write DFLASH OPD outlier log for request %s.", request_id)
         for dflash_meta_key in (
+            "nano_blocks",
             "dflash_rejected_draft_anchor_indices",
             "dflash_rejected_draft_offsets",
             "dflash_rejected_draft_token_ids",
@@ -628,6 +643,8 @@ class SGLangHttpServer:
         ):
             if dflash_meta_key in meta_info:
                 extra_fields[dflash_meta_key] = meta_info[dflash_meta_key]
+        if getattr(self.model_config.hf_config, "verl_composed_nano_student", False):
+            extra_fields["nano_blocks"] = meta_info.get("nano_blocks", [])
         if prompt_logprobs is not None:
             _extract_prompt_logprobs_sglang(
                 meta_info=meta_info,

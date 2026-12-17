@@ -23,6 +23,7 @@ class SpeculativeAlgorithm(Enum):
     STANDALONE = auto()
     NGRAM = auto()
     NONE = auto()
+    NANO = auto()
 
     @classmethod
     def from_string(cls, name: Optional[str]) -> SpeculativeAlgorithm:
@@ -49,6 +50,9 @@ class SpeculativeAlgorithm(Enum):
     def is_dflash(self) -> bool:
         return self == SpeculativeAlgorithm.DFLASH
 
+    def is_nano(self) -> bool:
+        return self == SpeculativeAlgorithm.NANO
+
     def is_standalone(self) -> bool:
         return self == SpeculativeAlgorithm.STANDALONE
 
@@ -70,6 +74,11 @@ class SpeculativeAlgorithm(Enum):
         ), "Cannot create worker for NONE speculative algorithm."
 
         enable_overlap = not server_args.disable_overlap_schedule
+
+        if self.is_nano():
+            from sglang.srt.speculative.nano_worker import NanoWorker
+
+            return NanoWorker
 
         if self.is_dflash():
             if enable_overlap:

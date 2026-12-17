@@ -87,6 +87,7 @@ class DistillationLossConfig(BaseConfig):
 
     loss_mode: str = "k3"
     use_tv_loss: bool = False
+    use_nano_kl: bool = False
     topk: Optional[int] = 128
     use_task_rewards: bool = True
     distillation_loss_coef: float = 1.0
@@ -121,6 +122,8 @@ class DistillationLossConfig(BaseConfig):
 
     def __post_init__(self):
         self._mutable_fields.add("loss_settings")
+        if self.use_nano_kl and (self.use_tv_loss or self.use_policy_gradient or self.use_task_rewards):
+            raise ValueError("Nano exact KL requires direct distillation without TV or task rewards")
         from verl.trainer.distillation.losses import DistillationLossSettings, get_distillation_loss_settings
 
         settings_loss_mode = "k3" if self.use_tv_loss else self.loss_mode
